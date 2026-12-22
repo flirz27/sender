@@ -1,4 +1,21 @@
-client/client
-server/server
-/server/uploads
+# Build artifacts
+/client/client
+/server/server
+/bin/
+*.exe
+*.test
+
+# Test coverage
+/coverage.out
+/coverage.html
+
+# Local uploads and test data
+/uploads/
+/server/uploads/
 testfile
+
+# Editor and OS files
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db

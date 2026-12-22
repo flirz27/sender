@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	. "sender/protocol"
+	"sender/protocol"
 )
 
 type CountingWriter struct {
@@ -64,45 +64,68 @@ func drawProgressBar(sent uint64, total uint64, speed float64) {
 }
 
 func main() {
-	if len(os.Args) != 4 {
-		fmt.Println("Usage: client <file_path> <address> <port>")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
 
-	filepath := os.Args[1]
-	host := os.Args[2]
-	port := os.Args[3]
+func run(args []string) error {
+	if len(args) != 3 {
+		return fmt.Errorf("usage: client <file_path> <address> <port>")
+	}
 
-	file, err := os.Open(filepath)
+	path := args[0]
+	host := args[1]
+	port := args[2]
+
+	file, err := os.Open(path)
 	if err != nil {
-		fmt.Printf("Error when openning file: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("open input file: %w", err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close input file: %v\n", err)
+		}
+	}()
 
 	stat, err := file.Stat()
 	if err != nil {
-		fmt.Printf("Error when getting info on a file: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("stat input file: %w", err)
 	}
+
 	filesize := uint64(stat.Size())
 	filename := stat.Name()
 
 	conn, err := net.Dial("tcp", host+":"+port)
 	if err != nil {
-		fmt.Printf("Error when connecting to server: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("connect to server: %w", err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close connection: %v\n", err)
+		}
+	}()
 
-	if err := SendHeader(conn, filename, filesize); err != nil {
-		fmt.Printf("Send header error: %v\n", err)
-		return
+	message, err := sendFile(conn, file, filename, filesize)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Success: %s\n", message)
+	return nil
+}
+
+func sendFile(conn net.Conn, file io.Reader, filename string, filesize uint64) (string, error) {
+	if err := protocol.SendHeader(conn, filename, filesize); err != nil {
+		return "", fmt.Errorf("send header: %w", err)
 	}
 
 	var sentBytes uint64
 	stopProgress := make(chan struct{})
+	progressDone := make(chan struct{})
 	go func() {
+		defer close(progressDone)
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 
@@ -133,7 +156,6 @@ func main() {
 			}
 		}
 	}()
-	defer close(stopProgress)
 
 	countingConn := &CountingWriter{
 		writer: conn,
@@ -141,25 +163,24 @@ func main() {
 	}
 
 	written, err := io.Copy(countingConn, file)
+	close(stopProgress)
+	<-progressDone
+
 	if err != nil {
-		fmt.Printf("Send file error: %v\n", err)
-		return
+		return "", fmt.Errorf("send file: %w", err)
 	}
 
 	if uint64(written) != filesize {
-		fmt.Printf("Error: send %d byte of %d\n", written, filesize)
-		return
+		return "", fmt.Errorf("sent %d bytes, expected %d", written, filesize)
 	}
 
-	success, message, err := ReadResponse(conn)
+	success, message, err := protocol.ReadResponse(conn)
 	if err != nil {
-		fmt.Printf("Reading error: %v\n", err)
-		return
+		return "", fmt.Errorf("read server response: %w", err)
+	}
+	if !success {
+		return "", fmt.Errorf("server rejected upload: %s", message)
 	}
 
-	if success {
-		fmt.Printf("Success: %s\n", message)
-	} else {
-		fmt.Printf("Failure: %s\n", message)
-	}
+	return message, nil
 }

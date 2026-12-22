@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -20,7 +21,7 @@ from server:
 3. answer
 */
 
-func SendHeader(conn net.Conn, filename string, filesize uint64) (error) {
+func SendHeader(conn net.Conn, filename string, filesize uint64) error {
 	nameBytes := []byte(filename)
 	if len(nameBytes) > 4096 {
 		return io.ErrShortBuffer
@@ -62,7 +63,9 @@ func ReadHeader(conn net.Conn) (string, uint64, error) {
 }
 
 func SendResponse(conn net.Conn, success bool, message string) error {
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return fmt.Errorf("set response write deadline: %w", err)
+	}
 
 	status := byte(0)
 	if success {
@@ -83,7 +86,9 @@ func SendResponse(conn net.Conn, success bool, message string) error {
 }
 
 func ReadResponse(conn net.Conn) (bool, string, error) {
-	conn.SetReadDeadline(time.Now().Add(10* time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return false, "", fmt.Errorf("set response read deadline: %w", err)
+	}
 
 	status := make([]byte, 1)
 	if _, err := io.ReadFull(conn, status); err != nil {
@@ -97,11 +102,11 @@ func ReadResponse(conn net.Conn) (bool, string, error) {
 	if msgLen > 4096 {
 		return false, "", io.ErrUnexpectedEOF
 	}
-	
+
 	msgBytes := make([]byte, msgLen)
 	if _, err := io.ReadFull(conn, msgBytes); err != nil {
 		return false, "", err
 	}
-	
+
 	return status[0] == 1, string(msgBytes), nil
 }

@@ -1,19 +1,20 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"time"
-	. "sender/protocol"
+
+	"sender/protocol"
 )
 
 type CountingWriter struct {
-	writer io.Writer 
-	count *uint64
+	writer io.Writer
+	count  *uint64
 }
 
 func (cw *CountingWriter) Write(p []byte) (int, error) {
@@ -21,65 +22,68 @@ func (cw *CountingWriter) Write(p []byte) (int, error) {
 	if n > 0 {
 		atomic.AddUint64(cw.count, uint64(n))
 	}
-	
+
 	return n, err
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Println("Usage: server <port>")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	port := os.Args[1]
+}
 
+func run(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: server <port>")
+	}
+
+	port := args[0]
 	if err := os.MkdirAll("uploads", 0755); err != nil {
-		fmt.Printf("error when create umploads dir: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("create uploads directory: %w", err)
 	}
 
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
-		fmt.Printf("error when try to listen: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("listen on port %s: %w", port, err)
 	}
-	defer listener.Close()
+	defer func() {
+		if err := listener.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "close listener: %v\n", err)
+		}
+	}()
 
-	fmt.Printf("Server runing on %s port\n", port)
+	fmt.Printf("Server running on port %s\n", port)
 
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			fmt.Printf("error when accept connection: %v\n", err)
-			continue
+			return fmt.Errorf("accept connection: %w", err)
 		}
-		go handleClient(conn)
+
+		go func(conn net.Conn) {
+			clientAddr := conn.RemoteAddr().String()
+			if err := handleClient(conn); err != nil {
+				fmt.Fprintf(os.Stderr, "[%s] %v\n", clientAddr, err)
+			}
+		}(conn)
 	}
 }
 
-func handleClient(conn net.Conn) {
-	defer conn.Close()
+func handleClient(conn net.Conn) error {
 	clientAddr := conn.RemoteAddr().String()
-	fmt.Printf("[%s] connect establish\n", clientAddr)
+	defer func() {
+		if err := conn.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "[%s] close connection: %v\n", clientAddr, err)
+		}
+	}()
 
-	filename, filesize, err := ReadHeader(conn)
+	fmt.Printf("[%s] Connection established\n", clientAddr)
+
+	filename, filesize, err := protocol.ReadHeader(conn)
 	if err != nil {
-		fmt.Printf("[%s] error when reading header: %v\n", clientAddr, err)
-		return
+		return fmt.Errorf("read header: %w", err)
 	}
-
-	cleanName := filepath.Base(filename)
-	if cleanName == "." || cleanName == "/" {
-		cleanName = "sanFranDiskofile"
-	}
-	savePath := filepath.Join("uploads", cleanName)
-
-	file, err := os.Create(savePath)
-	if err != nil {
-		fmt.Printf("[%s] error when create a file: %v\n", clientAddr, err)
-		SendResponse(conn, false, "creating file error on server")
-		return
-	}
-	defer file.Close()
 
 	var totalBytes uint64
 	startTime := time.Now()
@@ -88,7 +92,9 @@ func handleClient(conn net.Conn) {
 	reportCount := 0
 
 	stopMonitor := make(chan struct{})
+	monitorDone := make(chan struct{})
 	go func() {
+		defer close(monitorDone)
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -97,12 +103,12 @@ func handleClient(conn net.Conn) {
 				now := time.Now()
 				currentBytes := atomic.LoadUint64(&totalBytes)
 				dt := now.Sub(lastReportTime).Seconds()
-				
+
 				instSpeed := float64(currentBytes-lastReportBytes) / dt
 				avgSpeed := float64(currentBytes) / now.Sub(startTime).Seconds()
-				
+
 				fmt.Printf("[%s] instantaneous: %.2f B/sec | Average: %.2f B/sec\n", clientAddr, instSpeed, avgSpeed)
-				
+
 				lastReportTime = now
 				lastReportBytes = currentBytes
 				reportCount++
@@ -120,28 +126,23 @@ func handleClient(conn net.Conn) {
 			}
 		}
 	}()
-	defer close(stopMonitor)
+	defer func() {
+		close(stopMonitor)
+		<-monitorDone
+	}()
 
-	countingFile := &CountingWriter{
-		writer: file,
-		count: &totalBytes,
+	savedName, err := saveUpload(conn, "uploads", filename, filesize, &totalBytes)
+	if err != nil {
+		saveErr := fmt.Errorf("save file: %w", err)
+		if responseErr := protocol.SendResponse(conn, false, "Could not save file"); responseErr != nil {
+			return errors.Join(saveErr, fmt.Errorf("send error response: %w", responseErr))
+		}
+		return saveErr
 	}
 
-	written, err := io.CopyN(countingFile, conn, int64(filesize))
-	
-
-	if err != nil && err != io.EOF {
-		fmt.Printf("[%s] Error when reading file: %v\n", clientAddr, err)
-		SendResponse(conn, false, "Transmition error")
-		return
+	fmt.Printf("[%s] File '%s' saved successfully\n", clientAddr, savedName)
+	if err := protocol.SendResponse(conn, true, fmt.Sprintf("Saved as %s", savedName)); err != nil {
+		return fmt.Errorf("send confirmation for saved file %q: %w", savedName, err)
 	}
-
-	if uint64(written) != filesize {
-		fmt.Printf("[%s] Size not matching. Expect: %d, Recieved: %d\n", clientAddr, filesize, written)
-		SendResponse(conn, false, "Size not match")
-		return
-	}
-
-	fmt.Printf("[%s] File '%s' saved succesful\n", clientAddr, cleanName)
-	SendResponse(conn, true, "Succesful saved")
+	return nil
 }
