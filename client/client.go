@@ -12,6 +12,8 @@ import (
 	"sender/protocol"
 )
 
+const connectTimeout = 10 * time.Second
+
 type CountingWriter struct {
 	writer io.Writer
 	count  *uint64
@@ -97,7 +99,7 @@ func run(args []string) error {
 	filesize := uint64(stat.Size())
 	filename := stat.Name()
 
-	conn, err := net.Dial("tcp", host+":"+port)
+	conn, err := net.DialTimeout("tcp", host+":"+port, connectTimeout)
 	if err != nil {
 		return fmt.Errorf("connect to server: %w", err)
 	}
@@ -158,7 +160,7 @@ func sendFile(conn net.Conn, file io.Reader, filename string, filesize uint64) (
 	}()
 
 	countingConn := &CountingWriter{
-		writer: conn,
+		writer: protocol.WithIdleTimeout(conn, protocol.TransferIdleTimeout),
 		count:  &sentBytes,
 	}
 

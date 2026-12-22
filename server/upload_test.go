@@ -1,12 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"sender/protocol"
 )
 
 func TestSaveUploadPreservesExistingFile(t *testing.T) {
@@ -86,6 +91,41 @@ func TestSaveUploadRemovesIncompleteFile(t *testing.T) {
 	}
 	if name != "" {
 		t.Errorf("returned a final name for a failed upload: %q", name)
+	}
+	if count != 3 {
+		t.Errorf("count = %d, want 3", count)
+	}
+	assertDirectoryEmpty(t, directory)
+}
+
+func TestSaveUploadRemovesTimedOutFile(t *testing.T) {
+	directory := t.TempDir()
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Errorf("close client pipe: %v", err)
+		}
+		if err := server.Close(); err != nil {
+			t.Errorf("close server pipe: %v", err)
+		}
+	})
+	if err := client.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	var count uint64
+	result := make(chan error, 1)
+	go func() {
+		reader := protocol.WithIdleTimeout(server, 100*time.Millisecond)
+		_, err := saveUpload(reader, directory, "report.txt", 10, &count)
+		result <- err
+	}()
+
+	if _, err := io.WriteString(client, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("upload error = %v, want deadline exceeded", err)
 	}
 	if count != 3 {
 		t.Errorf("count = %d, want 3", count)

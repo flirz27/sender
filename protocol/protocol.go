@@ -26,6 +26,9 @@ func SendHeader(conn net.Conn, filename string, filesize uint64) error {
 	if len(nameBytes) > 4096 {
 		return io.ErrShortBuffer
 	}
+	if err := conn.SetWriteDeadline(time.Now().Add(headerTimeout)); err != nil {
+		return fmt.Errorf("set header write deadline: %w", err)
+	}
 
 	err := binary.Write(conn, binary.BigEndian, uint32(len(nameBytes)))
 	if err != nil {
@@ -43,6 +46,10 @@ func SendHeader(conn net.Conn, filename string, filesize uint64) error {
 }
 
 func ReadHeader(conn net.Conn) (string, uint64, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(headerTimeout)); err != nil {
+		return "", 0, fmt.Errorf("set header read deadline: %w", err)
+	}
+
 	var nameLen uint32
 	if err := binary.Read(conn, binary.BigEndian, &nameLen); err != nil {
 		return "", 0, err
@@ -63,7 +70,7 @@ func ReadHeader(conn net.Conn) (string, uint64, error) {
 }
 
 func SendResponse(conn net.Conn, success bool, message string) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetWriteDeadline(time.Now().Add(responseWriteTimeout)); err != nil {
 		return fmt.Errorf("set response write deadline: %w", err)
 	}
 
@@ -86,7 +93,7 @@ func SendResponse(conn net.Conn, success bool, message string) error {
 }
 
 func ReadResponse(conn net.Conn) (bool, string, error) {
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(responseReadTimeout)); err != nil {
 		return false, "", fmt.Errorf("set response read deadline: %w", err)
 	}
 

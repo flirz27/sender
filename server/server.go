@@ -131,7 +131,7 @@ func handleClient(conn net.Conn) error {
 		<-monitorDone
 	}()
 
-	savedName, err := saveUpload(conn, "uploads", filename, filesize, &totalBytes)
+	savedName, err := saveUpload(protocol.WithIdleTimeout(conn, protocol.TransferIdleTimeout), "uploads", filename, filesize, &totalBytes)
 	if err != nil {
 		saveErr := fmt.Errorf("save file: %w", err)
 		if responseErr := protocol.SendResponse(conn, false, "Could not save file"); responseErr != nil {
