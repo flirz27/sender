@@ -1,110 +1,110 @@
 # Sender
 
-Учебный клиент-серверный проект на Go для передачи файлов по TCP. Клиент отправляет файл и показывает прогресс загрузки, сервер принимает подключения параллельно, сохраняет файлы и выводит скорость передачи.
+A learning project in Go for transferring files over TCP. The client sends a file and displays upload progress. The server handles concurrent connections, saves uploaded files, and reports transfer speeds.
 
-Проект посвящён работе с TCP-потоками, собственным бинарным протоколом, горутинами и потоковым вводом-выводом. Внешних зависимостей нет: используется стандартная библиотека Go.
+The project explores TCP streams, a custom binary protocol, goroutines, and streaming I/O. It uses only the Go standard library.
 
-## Возможности
+## Features
 
-- Передача файлов без загрузки целиком в оперативную память.
-- Отдельная горутина для каждого подключения к серверу.
-- Прогресс и текущая скорость отправки на клиенте.
-- Текущая и средняя скорость приёма на сервере.
-- Сохранение одноимённых файлов под разными именами, в том числе при одновременных загрузках.
-- Приём во временный файл и удаление недокачанных данных при ошибке или закрытии соединения.
-- Подтверждение результата с фактическим именем сохранённого файла.
+- Streaming file transfers without loading the entire file into memory.
+- A separate goroutine for each client connection.
+- Client-side upload progress and instantaneous transfer speed.
+- Server-side instantaneous and average reception speeds.
+- Unique destination filenames, including concurrent uploads with the same original filename.
+- Temporary files for incoming uploads, with cleanup after interrupted or failed transfers.
+- Server confirmation containing the actual saved filename.
 
-## Требования
+## Requirements
 
-Go 1.24.4 или новее. Команды ниже выполняются из корня проекта.
+Go 1.24.4 or later. Run the following commands from the project root.
 
-## Запуск
+## Usage
 
-В первом терминале запустите сервер:
+Start the server in the first terminal.
 
 ```bash
 go run ./server 9000
 ```
 
-Во втором терминале отправьте файл:
+Send a file from a second terminal.
 
 ```bash
 go run ./client /path/to/report.txt 127.0.0.1 9000
 ```
 
-Аргументы клиента: путь к файлу, адрес сервера и порт. Аргумент сервера: порт для входящих подключений.
+The client takes a file path, server address, and port. The server takes the port on which it accepts connections.
 
-Сервер создаёт каталог `uploads` относительно своей рабочей директории. Например, `report.txt` будет сохранён как `uploads/report-123456789.txt`. При следующей отправке появится отдельный файл с другим суффиксом. Исходное имя без каталогов и расширение сохраняются; точный суффикс генерируется автоматически.
+The server creates an `uploads` directory relative to its working directory. For example, `report.txt` may be saved as `uploads/report-123456789.txt`. Subsequent uploads of the same file receive different suffixes. The original basename and extension are preserved, and the suffix is generated automatically.
 
-После успешной передачи клиент выводит ответ вида:
+After a successful transfer, the client displays a message such as the following.
 
 ```text
 Success: Saved as report-123456789.txt
 ```
 
-Для подключения с другого компьютера укажите доступный адрес сервера вместо `127.0.0.1`. Сервер слушает указанный порт на всех сетевых интерфейсах.
+To connect from another computer, replace `127.0.0.1` with the server's reachable address. The server listens on the specified port on all network interfaces.
 
-## Сборка
+## Build
 
 ```bash
 go build -o server/server ./server
 go build -o client/client ./client
 ```
 
-Запуск собранных программ:
+Run the compiled programs.
 
 ```bash
 ./server/server 9000
 ./client/client /path/to/report.txt 127.0.0.1 9000
 ```
 
-## Протокол
+## Protocol
 
-На одно TCP-соединение приходится передача одного файла и один ответ сервера. Числовые поля передаются в порядке байтов Big Endian. Тело файла передаётся как последовательность байтов без дополнительного кодирования.
+Each TCP connection carries one file transfer and one server response. Numeric fields use big-endian byte order. The file body is transmitted as raw bytes.
 
-Запрос клиента:
+### Client request
 
-| Поле | Размер | Описание |
+| Field | Size | Description |
 | --- | --- | --- |
-| Длина имени | 4 байта, `uint32` | Количество байтов в имени, максимум 4096 |
-| Имя файла | Переменный | Имя в UTF-8 |
-| Размер файла | 8 байт, `uint64` | Количество байтов в теле файла |
-| Тело файла | Заявленный размер | Содержимое файла |
+| Filename length | 4 bytes, `uint32` | Filename length in bytes, up to 4,096 |
+| Filename | Variable | UTF-8 encoded filename |
+| File size | 8 bytes, `uint64` | Number of bytes in the file body |
+| File body | Declared file size | Raw file contents |
 
-Сервер поддерживает размер файла до `2^63 - 1` байт; фактический размер ограничен доступным местом и файловой системой.
+The maximum supported declared file size is `2^63 - 1` bytes. Actual file sizes are constrained by available disk space and the filesystem.
 
-Ответ сервера:
+### Server response
 
-| Поле | Размер | Описание |
+| Field | Size | Description |
 | --- | --- | --- |
-| Статус | 1 байт | `1` — успех, `0` — ошибка |
-| Длина сообщения | 4 байта, `uint32` | Количество байтов в сообщении |
-| Сообщение | Переменный | Описание результата; при успехе содержит имя сохранённого файла |
+| Status | 1 byte | `1` for success, `0` for failure |
+| Message length | 4 bytes, `uint32` | Message length in bytes |
+| Message | Variable | Transfer result, including the saved filename on success |
 
-Для чтения заголовка используются `binary.Read` и `io.ReadFull`: поля могут приходить частями и не обязаны совпадать с границами TCP-пакетов. Сервер читает ровно заявленное количество байтов тела через `io.CopyN`.
+The header is read with `binary.Read` and `io.ReadFull` to handle fields split across TCP segments. The server uses `io.CopyN` to read exactly the declared number of file bytes.
 
-## Сетевые таймауты
+## Network timeouts
 
-| Операция | Таймаут |
+| Operation | Timeout |
 | --- | --- |
-| Установка TCP-соединения | 10 секунд |
-| Отправка или приём заголовка | 10 секунд на весь заголовок |
-| Чтение или запись тела файла | 30 секунд на каждую операцию |
-| Отправка подтверждения сервером | 5 секунд |
-| Ожидание подтверждения клиентом | 10 секунд |
+| Establishing a TCP connection | 10 seconds |
+| Sending or receiving a header | 10 seconds for the entire header |
+| Reading or writing file data | 30 seconds per operation |
+| Sending the server response | 5 seconds |
+| Waiting for the server response | 10 seconds |
 
-При передаче тела дедлайн обновляется перед каждой операцией чтения или записи, поэтому активная передача большого файла может длиться дольше 30 секунд. Если операция чтения завершается по таймауту, сервер удаляет недокачанный файл. При неуспешной передаче клиент выводит ошибку и завершает работу с кодом 1.
+The deadline is refreshed before each payload read or write, allowing an active file transfer to run longer than 30 seconds. When a read operation times out, the server cleans up the incomplete upload. The client reports failed transfers and exits with status code `1`.
 
-## Сохранение файлов
+## File storage
 
-1. Сервер создаёт в `uploads` отдельный временный файл `.upload-*.part` для каждого подключения.
-2. По мере получения записывает в него данные и обновляет атомарный счётчик принятых байтов.
-3. После получения всего тела закрывает файл с проверкой ошибки и резервирует уникальное конечное имя.
-4. Переименовывает временный файл и отправляет клиенту подтверждение. При ошибке удаляет временный файл и резерв конечного имени, если он был создан.
+1. The server creates a separate temporary file named `.upload-*.part` in the `uploads` directory for each connection.
+2. As data arrives, it writes to the temporary file and updates an atomic byte counter.
+3. After receiving the complete file body, it closes the temporary file, checks for errors, and reserves a unique destination filename.
+4. It renames the temporary file and sends confirmation to the client. If saving fails, it removes the temporary file and any reserved destination file.
 
-Файлы с одинаковым исходным именем не перезаписывают друг друга. Если соединение закрылось до получения всех заявленных байтов, передача считается неуспешной, а недокачанный файл удаляется.
+Uploads with identical original filenames are saved separately. If a connection closes before all declared bytes are received, the transfer fails, and the server removes the incomplete file.
 
-## Проверки
+## Testing
 
 ```bash
 go test ./...
@@ -112,28 +112,34 @@ go test -race ./...
 go vet ./...
 ```
 
-Тесты проверяют сохранение существующих файлов, параллельные загрузки с одинаковым именем, очистку после неполной передачи, включая сетевой таймаут, и ошибки создания конечного файла, передачу пустого файла, отсутствие конечного файла до получения всего тела и проверку диапазона размера. Отдельные тесты проверяют обработку ответов сервера и обновление сетевых дедлайнов.
+The tests cover preservation of existing files, concurrent uploads with identical filenames, cleanup after incomplete transfers (including timeouts), destination creation failures, empty files, and unsupported file sizes. They also verify that the final file appears only after the complete body has been received, that server responses are handled correctly, and that network deadlines are refreshed.
 
-## Структура
+With golangci-lint installed, run the linter as well.
 
-```text
-client/client.go         CLI-клиент, отправка и отображение прогресса
-client/client_test.go    Тесты передачи и ошибок клиента
-server/server.go         TCP-сервер, обработка подключений и мониторинг скорости
-server/server_test.go    Тесты обработки подключений
-server/upload.go         Сохранение, уникальные имена и очистка временных файлов
-server/upload_test.go    Тесты сохранения файлов
-protocol/protocol.go     Кодирование и чтение заголовка и ответа
-protocol/timeout.go      Сетевые дедлайны и обёртка для передачи данных
-protocol/timeout_test.go Тесты таймаутов
+```bash
+golangci-lint run ./...
 ```
 
-## Ограничения
+## Project structure
 
-- Нет аутентификации и шифрования: проект рассчитан на запуск в доверенной сети.
-- Нет возобновления передачи, прикладной контрольной суммы и ограничения числа подключений.
-- При аварийном завершении процесса временные файлы могут остаться на диске: автоматическая очистка таких файлов при следующем запуске пока не реализована.
+```text
+client/client.go         CLI client, file sending, and progress display
+client/client_test.go    Client transfer and error handling tests
+server/server.go         TCP server, connection handling, and speed monitoring
+server/server_test.go    Server connection handling tests
+server/upload.go         File storage, unique filenames, and temporary file cleanup
+server/upload_test.go    File storage tests
+protocol/protocol.go     Header and response encoding and decoding
+protocol/timeout.go      Network deadlines and payload connection wrapper
+protocol/timeout_test.go Network timeout tests
+```
 
-## Лицензия
+## Limitations
 
-Проект распространяется под лицензией MIT. См. [LICENSE](LICENSE).
+- The project is intended for trusted networks and currently operates without authentication or encryption.
+- Transfer resumption, application-level checksums, and connection limits are currently unsupported.
+- A process crash may leave temporary files on disk. Stale temporary files require manual cleanup.
+
+## License
+
+This project is distributed under the MIT License. See [LICENSE](LICENSE).
